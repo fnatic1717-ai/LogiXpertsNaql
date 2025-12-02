@@ -338,6 +338,29 @@
     crossorigin=""
     defer
   ></script>
+
+  <!-- Firebase (Compat SDKs للمتصفح العادي) -->
+  <script src="https://www.gstatic.com/firebasejs/11.0.0/firebase-app-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/11.0.0/firebase-auth-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/11.0.0/firebase-firestore-compat.js"></script>
+
+  <script>
+    // نفس القيم اللي أرسلتها لي من Firebase
+    const firebaseConfig = {
+      apiKey: "AIzaSyAjbvQo7NrGZiFbFbdY3a7UtDjlv0SwU3w",
+      authDomain: "smart-load-analyzer-56cb2.firebaseapp.com",
+      projectId: "smart-load-analyzer-56cb2",
+      storageBucket: "smart-load-analyzer-56cb2.firebasestorage.app",
+      messagingSenderId: "253721588070",
+      appId: "1:253721588070:web:c24bc2fbc27c2fba9e18a7",
+      measurementId: "G-60RF97SGWN"
+    };
+
+    // تهيئة Firebase لموقع HTML عادي
+    firebase.initializeApp(firebaseConfig);
+    const auth = firebase.auth();
+    const db   = firebase.firestore();
+  </script>
 </head>
 <body>
   <div class="app">
@@ -1001,7 +1024,6 @@
         document.documentElement.lang = "ar";
         document.documentElement.dir = "rtl";
         document.getElementById("langSwitcher").innerText = "EN";
-        // عشان عنوان خدمة العملاء يكون يمين في العربي
         document.querySelector(".support-title").style.textAlign = "right";
       } else {
         document.documentElement.lang = "en";
@@ -1042,6 +1064,8 @@
     let dashboardChart, optChart, mapInstance;
     let isLoggedIn = false;
     let customAccounts = [];
+    let currentCompanyId = null;
+    let currentCompanyData = null;
 
     const tabs = document.querySelectorAll(".nav-tab");
     const views = document.querySelectorAll(".view");
@@ -1082,7 +1106,8 @@
       }
     }
 
-    function signUp() {
+    // ===== Firebase-based sign up =====
+    async function signUp() {
       const name = document.getElementById("signup-name").value.trim();
       const email = document.getElementById("signup-email").value.trim().toLowerCase();
       const password = document.getElementById("signup-password").value;
@@ -1097,55 +1122,67 @@
         return;
       }
 
-      const existing = customAccounts.find(a => a.email === email);
-      if (existing) {
-        msg.textContent = currentLang === "ar"
-          ? "الحساب موجود مسبقاً، يمكنك تسجيل الدخول."
-          : "Account already exists. You can log in with this email.";
-      } else {
-        customAccounts.push({
+      try {
+        const userCred = await auth.createUserWithEmailAndPassword(email, password);
+        const uid = userCred.user.uid;
+
+        await db.collection("companies").doc(uid).set({
           companyName: name,
           email,
-          password,
           fleetSize: isNaN(fleet) ? 0 : fleet,
-          plan
+          plan,
+          createdAt: firebase.firestore.FieldValue.serverTimestamp()
         });
+
         msg.textContent = currentLang === "ar"
-          ? "تم إنشاء الحساب (تجريبي). يمكنك تسجيل الدخول الآن."
-          : "Account created (demo). You can now login with this email and password.";
+          ? "تم إنشاء حساب الشركة. يمكنك تسجيل الدخول الآن."
+          : "Company account created. You can now log in.";
 
         document.getElementById("company").value = email;
         document.getElementById("password").value = password;
+
+      } catch (err) {
+        console.error(err);
+        msg.textContent = currentLang === "ar"
+          ? "حدث خطأ أثناء إنشاء الحساب."
+          : "Error while creating the account.";
       }
     }
 
-    function demoLogin() {
+    // ===== Firebase-based login =====
+    async function demoLogin() {
       const email = document.getElementById("company").value.trim().toLowerCase();
       const password = document.getElementById("password").value;
       const errorEl = document.getElementById("login-error");
 
-      const demoEmail = "demo@logixperts.sa";
-      const demoPassword = "Naqlthon4!";
+      try {
+        const userCred = await auth.signInWithEmailAndPassword(email, password);
+        const uid = userCred.user.uid;
 
-      if (email === demoEmail && password === demoPassword) {
-        handleLoginSuccess();
-        errorEl.textContent = "";
-        return;
-      }
+        const companyDoc = await db.collection("companies").doc(uid).get();
 
-      const acc = customAccounts.find(a => a.email === email && a.password === password);
-      if (acc) {
-        handleLoginSuccess();
+        if (!companyDoc.exists) {
+          errorEl.textContent = currentLang === "ar"
+            ? "لم يتم العثور على بيانات الشركة."
+            : "Company data not found.";
+          return;
+        }
+
+        const companyData = companyDoc.data();
+        handleLoginSuccess(uid, companyData);
         errorEl.textContent = "";
-      } else {
+      } catch (err) {
+        console.error(err);
         errorEl.textContent = currentLang === "ar"
           ? "بيانات الدخول غير صحيحة."
-          : "Invalid credentials. Use demo account or sign up first.";
+          : "Invalid credentials. Please check your email and password.";
       }
     }
 
-    function handleLoginSuccess() {
+    function handleLoginSuccess(uid, companyData) {
       isLoggedIn = true;
+      currentCompanyId = uid;
+      currentCompanyData = companyData || null;
 
       const loadPct = (baselineAvgLoad * 100).toFixed(0) + "%";
       document.getElementById("kpi-load-before").textContent = loadPct;
@@ -1309,7 +1346,22 @@
       });
     }
 
-    function runOptimization() {
+    async function saveOptimizationResult(companyId, data) {
+      if (!db || !companyId) return;
+      try {
+        await db.collection("companies")
+          .doc(companyId)
+          .collection("optimizations")
+          .add({
+            ...data,
+            createdAt: firebase.firestore.FieldValue.serverTimestamp()
+          });
+      } catch (err) {
+        console.error("Error saving optimization:", err);
+      }
+    }
+
+    async function runOptimization() {
       if (!isLoggedIn) return;
 
       const weight = parseFloat(document.getElementById("weight").value || "0");
@@ -1405,6 +1457,23 @@
           `in operating cost and <strong>${Math.abs(co2SavePct).toFixed(1)}%</strong> in CO₂ emissions.`;
       }
 
+      if (currentCompanyId) {
+        await saveOptimizationResult(currentCompanyId, {
+          shipmentWeight: weight || 0,
+          shipmentVolume: volume || 0,
+          destination: destinationInput || "",
+          priority,
+          assignedTruckId: target.id,
+          assignedRoute: `${target.origin} → ${target.dest}`,
+          baselineAvgLoad,
+          afterAvgLoad,
+          baselineCost,
+          costAfter,
+          baselineCO2,
+          co2After
+        });
+      }
+
       setActiveView("optimization-view");
     }
 
@@ -1445,5 +1514,3 @@
   </script>
 </body>
 </html>
-
-
